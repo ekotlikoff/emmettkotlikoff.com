@@ -29,14 +29,18 @@ sudo find /etc/letsencrypt/live /etc/letsencrypt/archive -type d -exec chmod 075
 sudo find /etc/letsencrypt/live /etc/letsencrypt/archive -type f -exec chmod 0640 {} +
 
 # Renew TLS certificates safely with pre/post hooks for standalone validation
-RENEW_CMD='1 0 1,10,20 * * certbot renew --quiet --pre-hook "systemctl stop emmettkotlikoff.com.service" --post-hook "systemctl start emmettkotlikoff.com.service"'
-(sudo crontab -l 2>/dev/null | grep -v 'emmettkotlikoff.com.service' || true; echo "$RENEW_CMD") | sudo crontab -
+sudo tee /etc/cron.d/emmettkotlikoff-certbot > /dev/null << 'EOF'
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+1 0 1,10,20 * * root certbot renew --quiet --pre-hook "systemctl stop emmettkotlikoff.com.service" --post-hook "systemctl start emmettkotlikoff.com.service"
+EOF
+sudo chmod 0644 /etc/cron.d/emmettkotlikoff-certbot
 
 # Prepare root-owned artifact directory so the unprivileged web user cannot overwrite binaries
 sudo install -d -o root -g ekotlikoff -m 0755 /home/ekotlikoff/bin
 sudo install -d -o ekotlikoff -g ekotlikoff -m 0700 /home/ekotlikoff/.gofit
 
-# Create hardened systemd services
+# Create hardened systemd services (also reconciled automatically by watcher)
 sudo tee /etc/systemd/system/chessengine.service > /dev/null << 'EOF'
 [Unit]
 Description=chessengine
@@ -51,7 +55,7 @@ WorkingDirectory=/home/ekotlikoff/
 ExecStart=/home/ekotlikoff/bin/chess_engine
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=strict
+ProtectSystem=full
 ProtectHome=read-only
 Restart=on-failure
 RestartSec=15
@@ -81,8 +85,7 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=strict
-ReadWritePaths=/home/ekotlikoff/.gofit
+ProtectSystem=full
 Restart=on-failure
 RestartSec=15
 StandardOutput=syslog
@@ -107,8 +110,6 @@ WorkingDirectory=/var/lib
 ExecStart=/usr/local/bin/watcher
 Environment="WATCHER_BIN_PATH=/usr/local/bin/watcher"
 PrivateTmp=true
-ProtectSystem=strict
-ReadWritePaths=/usr/local/bin /home/ekotlikoff/bin /var/lib
 Restart=on-failure
 RestartSec=15
 StandardOutput=syslog

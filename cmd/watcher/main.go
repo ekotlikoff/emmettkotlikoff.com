@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -131,6 +132,13 @@ func (FCopier) Copy(a Artifact, r io.Reader) error {
 		_ = tmpFile.Close()
 		log.Printf("Copy: chmod: %v\n", err)
 		return err
+	}
+	if os.Geteuid() == 0 {
+		if filepath.Clean(a.LocalPath) == filepath.Clean(watcherBinPath()) {
+			_ = tmpFile.Chown(0, 0)
+		} else if _, gid, err := lookupUIDGID("ekotlikoff", "ekotlikoff"); err == nil {
+			_ = tmpFile.Chown(0, gid)
+		}
 	}
 	if err := tmpFile.Sync(); err != nil {
 		_ = tmpFile.Close()
@@ -278,6 +286,22 @@ func newArtifactAt(name, s3Path, destPath string, mode os.FileMode) Artifact {
 }
 
 func main() {
+	reconcileOnly := flag.Bool("reconcile-only", false, "reconcile host systemd units, permissions, and cron then exit")
+	flag.Parse()
+
+	if *reconcileOnly {
+		if err := newDefaultHostReconciler().Reconcile(); err != nil {
+			log.Fatalf("host reconciliation failed: %v", err)
+		}
+		return
+	}
+
+	if os.Geteuid() == 0 && os.Getenv("SKIP_HOST_RECONCILE") != "true" {
+		if err := newDefaultHostReconciler().Reconcile(); err != nil {
+			log.Printf("startup host reconciliation warning: %v\n", err)
+		}
+	}
+
 	watcher := newWatcher()
 	ticker := time.NewTicker(time.Duration(watchInterval) * time.Second)
 	quit := make(chan struct{})

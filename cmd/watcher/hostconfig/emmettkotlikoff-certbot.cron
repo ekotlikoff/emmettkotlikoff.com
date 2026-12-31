@@ -1,0 +1,3 @@
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+1 0 1,10,20 * * root certbot renew --quiet --pre-hook "systemctl stop emmettkotlikoff.com.service" --post-hook "systemctl start emmettkotlikoff.com.service"
