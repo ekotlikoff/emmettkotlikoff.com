@@ -5,24 +5,25 @@ env:
   variables:
     PACKAGE: "github.com/ekotlikoff/emmettkotlikoff.com"
     GOCHESS_PACKAGE: "github.com/ekotlikoff/gochess"
-    GO_VERSION: "1.22.2"
+    GO_VERSION: "1.26.12"
     ENV: "prod"
 
 phases:
   install:
     commands:
-      - cd $HOME/.goenv && git pull --ff-only && cd -
+      - cd "$HOME/.goenv" && git pull --ff-only && cd -
       - goenv install "$GO_VERSION"
       - goenv local "$GO_VERSION"
       - go version
-      - env
   pre_build:
     commands:
+      - go mod download
       - go generate github.com/ekotlikoff/emmettkotlikoff.com/cmd/website
-      - go get -t ./...
+      - go vet ./...
+      - go test ./...
   build:
     commands:
-      - GOARCH=wasm GOOS=js go build -o gochessclient.wasm -tags webclient ${GOCHESS_PACKAGE}/internal/client/web
+      - GOARCH=wasm GOOS=js go build -o gochessclient.wasm -tags webclient "${GOCHESS_PACKAGE}/internal/client/web"
       - go build github.com/ekotlikoff/emmettkotlikoff.com/cmd/website
       - go build github.com/ekotlikoff/emmettkotlikoff.com/cmd/watcher
 
@@ -31,3 +32,4 @@ artifacts:
     - gochessclient.wasm
     - website
     - watcher
+

@@ -6,7 +6,7 @@ all:
 	GOARCH=wasm GOOS=js go build \
 				 -o ~/bin/gochessclient.wasm \
 				 -tags webclient $(webclient_package)
-	go test $(watcher_package)
+	go test ./...
 	go generate $(website_package)
 	go run $(website_package)
 

@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"time"
 
@@ -21,19 +21,38 @@ import (
 // Watcher watches s3 and downloads/restarts the corresponding
 // services when new artifacts are detected.
 
+const (
+	maxArtifactSizeBytes = 256 << 20 // 256 MiB
+	s3RequestTimeout     = 30 * time.Second
+	restartTimeout       = 30 * time.Second
+	defaultWatcherPath   = "/usr/local/bin/watcher"
+)
+
 var (
-	artifactBucket string     = "ekotlikoff-codebuild"
-	localPath      string     = "/home/ekotlikoff/bin"
-	services       []*Service = []*Service{
-		newService("watcher", []Artifact{newArtifact("watcher", "emmettkotlikoff/")}),
+	artifactBucket string = "ekotlikoff-codebuild"
+	localPath      string = "/home/ekotlikoff/bin"
+	allowedUnits          = map[string]bool{
+		"watcher":             true,
+		"emmettkotlikoff.com": true,
+		"chessengine":         true,
+	}
+	services []*Service = []*Service{
+		newService("watcher", []Artifact{newArtifactAt("watcher", "emmettkotlikoff/", watcherBinPath(), 0750)}),
 		newService("emmettkotlikoff.com", []Artifact{
-			newArtifact("website", "emmettkotlikoff/"),
-			newArtifact("gochessclient.wasm", "emmettkotlikoff/"),
+			newArtifactWithMode("website", "emmettkotlikoff/", 0755),
+			newArtifactWithMode("gochessclient.wasm", "emmettkotlikoff/", 0644),
 		}),
-		newService("chessengine", []Artifact{newArtifact("chess_engine", "rustchess/")}),
+		newService("chessengine", []Artifact{newArtifactWithMode("chess_engine", "rustchess/", 0755)}),
 	}
 	watchInterval int = 60
 )
+
+func watcherBinPath() string {
+	if p := os.Getenv("WATCHER_BIN_PATH"); p != "" && filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return defaultWatcherPath
+}
 
 // Subset of the S3 client interface to make mocking easier
 type S3ListAndGetObjectAPI interface {
@@ -51,7 +70,9 @@ type Watcher struct {
 }
 
 func newWatcher() Watcher {
-	cfg, err := config.LoadDefaultConfig(context.TODO(), config.WithRegion("us-east-2"))
+	ctx, cancel := context.WithTimeout(context.Background(), s3RequestTimeout)
+	defer cancel()
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-2"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -67,22 +88,78 @@ type Copier interface {
 
 type FCopier struct{}
 
-func (_ FCopier) Copy(a Artifact, r io.Reader) error {
-	outFile, err := os.Create(a.LocalPath)
+// Copy writes the artifact to a temporary file in the destination directory,
+// enforces least-privilege permissions, and atomically replaces the target path.
+// Writing to a unique temp file prevents symlink-following overwrites and avoids
+// leaving a service without a binary if the download fails mid-stream.
+func (FCopier) Copy(a Artifact, r io.Reader) error {
+	destDir := filepath.Dir(a.LocalPath)
+	if err := ensureNotSymlink(destDir); err != nil {
+		return fmt.Errorf("Copy: destination directory check failed: %w", err)
+	}
+
+	tmpFile, err := os.CreateTemp(destDir, ".tmp-"+filepath.Base(a.LocalPath)+"-*")
 	if err != nil {
-		log.Print(err)
+		log.Printf("Copy: create temp file: %v\n", err)
 		return err
 	}
-	defer outFile.Close()
-	_, err = io.Copy(outFile, r)
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	limited := io.LimitReader(r, maxArtifactSizeBytes+1)
+	written, err := io.Copy(tmpFile, limited)
 	if err != nil {
+		_ = tmpFile.Close()
 		log.Printf("Copy: %v\n", err)
 		return err
 	}
-	err = os.Chmod(a.LocalPath, 0705)
-	if err != nil {
-		log.Printf("Copy: %v\n", err)
+	if written > maxArtifactSizeBytes {
+		_ = tmpFile.Close()
+		return fmt.Errorf("Copy: artifact %s exceeds max size of %d bytes", a.S3Path, maxArtifactSizeBytes)
+	}
+
+	mode := a.FileMode
+	if mode == 0 {
+		mode = 0755
+	}
+	if err := tmpFile.Chmod(mode); err != nil {
+		_ = tmpFile.Close()
+		log.Printf("Copy: chmod: %v\n", err)
 		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		log.Printf("Copy: sync: %v\n", err)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		log.Printf("Copy: close: %v\n", err)
+		return err
+	}
+
+	if err := os.Rename(tmpPath, a.LocalPath); err != nil {
+		log.Printf("Copy: rename: %v\n", err)
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func ensureNotSymlink(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink", dir)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
 	}
 	return nil
 }
@@ -94,9 +171,8 @@ type Cacher interface {
 
 type LMCache struct{}
 
-func (_ LMCache) get(a Artifact) (*time.Time, error) {
-	err := os.MkdirAll(path.Dir(a.LastModifiedFile), 0601)
-	if err != nil {
+func (LMCache) get(a Artifact) (*time.Time, error) {
+	if err := os.MkdirAll(filepath.Dir(a.LastModifiedFile), 0700); err != nil {
 		return nil, err
 	}
 	t := &time.Time{}
@@ -104,40 +180,75 @@ func (_ LMCache) get(a Artifact) (*time.Time, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = json.Unmarshal(b, t)
-	if err != nil {
+	if err := json.Unmarshal(b, t); err != nil {
 		return nil, err
 	}
 	return t, nil
 }
 
-func (_ LMCache) set(a Artifact, t *time.Time) error {
+func (LMCache) set(a Artifact, t *time.Time) error {
+	dir := filepath.Dir(a.LastModifiedFile)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
 	b, err := json.Marshal(t)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(a.LastModifiedFile, b, 0600)
+	tmpFile, err := os.CreateTemp(dir, ".mtime-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(b); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmpFile.Chmod(0600); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, a.LastModifiedFile)
 }
 
 type Service struct {
 	Name      string
 	Artifacts []Artifact
-	Remove    func(Artifact) error
 	Restart   func() error
 }
 
-func newService(name string, artifacts []Artifact) *Service {
-	remove := func(a Artifact) error {
-		return os.Remove(a.LocalPath)
+func systemctlBinary() string {
+	for _, candidate := range []string{"/usr/bin/systemctl", "/bin/systemctl"} {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
 	}
+	return "/usr/bin/systemctl"
+}
+
+func restartSystemdUnit(name string) error {
+	if !allowedUnits[name] {
+		return fmt.Errorf("restart denied for unknown service %q", name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, systemctlBinary(), "restart", name)
+	return cmd.Run()
+}
+
+func newService(name string, artifacts []Artifact) *Service {
 	restart := func() error {
-		cmd := exec.Command("systemctl", "restart", name)
-		return cmd.Run()
+		return restartSystemdUnit(name)
 	}
 	return &Service{
 		Name:      name,
 		Artifacts: artifacts,
-		Remove:    remove,
 		Restart:   restart,
 	}
 }
@@ -146,13 +257,23 @@ type Artifact struct {
 	LastModifiedFile string
 	S3Path           string
 	LocalPath        string
+	FileMode         os.FileMode
 }
 
 func newArtifact(name, s3Path string) Artifact {
+	return newArtifactWithMode(name, s3Path, 0755)
+}
+
+func newArtifactWithMode(name, s3Path string, mode os.FileMode) Artifact {
+	return newArtifactAt(name, s3Path, filepath.Join(localPath, name), mode)
+}
+
+func newArtifactAt(name, s3Path, destPath string, mode os.FileMode) Artifact {
 	return Artifact{
 		LastModifiedFile: fmt.Sprintf("/var/lib/%s/mtime", name),
 		S3Path:           filepath.Join(s3Path, name),
-		LocalPath:        filepath.Join(localPath, name),
+		LocalPath:        destPath,
+		FileMode:         mode,
 	}
 }
 
@@ -173,39 +294,37 @@ func main() {
 
 func (w Watcher) checkForNewVersions() {
 	// Get modified ts, compare to cached ts
-	// If ts is newer then copy to correct location and restart
+	// If ts is newer then atomically copy to correct location and restart
 	for _, service := range w.Services {
 		var anyModified bool
 		for _, a := range service.Artifacts {
 			s3Artifact, err := w.listArtifact(a.S3Path)
 			if err != nil {
-				log.Fatal(err)
+				log.Printf("listArtifact error for service=%s artifact=%s: %v\n", service.Name, a.S3Path, err)
+				continue
 			}
 			lastModified := s3Artifact.LastModified
 			currentT, err := w.LMCache.get(a)
-			if err != nil {
-				log.Println(err)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("cache get error for artifact=%s: %v\n", a.S3Path, err)
 			}
 			if currentT == nil || !(*lastModified).Equal(*currentT) {
 				log.Printf("lastModified changed to %s for service=%s artifact=%s\n",
 					lastModified.Format(time.Stamp), service.Name, a.S3Path)
-				err := service.Remove(a)
-				if err != nil {
-					log.Fatal(err)
-				}
-				if w.copyArtifact(a, *s3Artifact.Key) == nil {
-					w.LMCache.set(a, lastModified)
+				if err := w.copyArtifact(a, aws.ToString(s3Artifact.Key)); err == nil {
+					if setErr := w.LMCache.set(a, lastModified); setErr != nil {
+						log.Printf("cache set error for artifact=%s: %v\n", a.S3Path, setErr)
+					}
 					anyModified = true
 				} else {
-					log.Printf("service %v is now missing a binary: %v\n",
-						service.Name, a.LocalPath)
+					log.Printf("failed to update artifact %v for service %v: %v\n",
+						a.LocalPath, service.Name, err)
 				}
 			}
 		}
 		if anyModified {
 			log.Printf("restarting service=%s\n", service.Name)
-			err := service.Restart()
-			if err != nil {
+			if err := service.Restart(); err != nil {
 				log.Printf("restart error: %v\n", err)
 			}
 		}
@@ -213,24 +332,37 @@ func (w Watcher) checkForNewVersions() {
 }
 
 func (w Watcher) listArtifact(a string) (*types.Object, error) {
-	listOutput, err := w.S3Client.ListObjectsV2(context.TODO(), &s3.ListObjectsV2Input{
+	ctx, cancel := context.WithTimeout(context.Background(), s3RequestTimeout)
+	defer cancel()
+	listOutput, err := w.S3Client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 		Bucket: aws.String(artifactBucket),
 		Prefix: aws.String(a),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("listArtifact: %w", err)
-
 	}
-	if len(listOutput.Contents) != 1 {
-		e := "listArtifact: unexpected len output for %s, found %d"
-		return nil, fmt.Errorf(e, a, len(listOutput.Contents))
+	var matched *types.Object
+	for i := range listOutput.Contents {
+		obj := &listOutput.Contents[i]
+		if aws.ToString(obj.Key) == a {
+			if obj.LastModified == nil {
+				return nil, fmt.Errorf("listArtifact: object %s missing LastModified", a)
+			}
+			matched = obj
+			break
+		}
 	}
-	return &listOutput.Contents[0], nil
+	if matched == nil {
+		return nil, fmt.Errorf("listArtifact: exact object %s not found (listed %d objects)", a, len(listOutput.Contents))
+	}
+	return matched, nil
 }
 
 func (w Watcher) copyArtifact(artifact Artifact, key string) error {
 	log.Printf("fetching %s\n", artifact.S3Path)
-	resp, err := w.S3Client.GetObject(context.TODO(),
+	ctx, cancel := context.WithTimeout(context.Background(), s3RequestTimeout)
+	defer cancel()
+	resp, err := w.S3Client.GetObject(ctx,
 		&s3.GetObjectInput{
 			Bucket: &artifactBucket,
 			Key:    &key,
@@ -238,7 +370,9 @@ func (w Watcher) copyArtifact(artifact Artifact, key string) error {
 	)
 	if err != nil {
 		log.Printf("copyArtifact: %v\n", err)
+		return err
 	}
 	defer resp.Body.Close()
 	return w.Copier.Copy(artifact, resp.Body)
 }
+
