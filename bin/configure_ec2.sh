@@ -1,31 +1,43 @@
 #!/bin/bash
+set -euo pipefail
 
 # Configures a new amazonlinux2 instance to run the website
 
-sudo useradd ekotlikoff
-sudo groupadd emmettkotlikoff_cert
+GO_VERSION="1.26.12"
+GO_TARBALL="go${GO_VERSION}.linux-amd64.tar.gz"
+GO_SHA256="625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f"
+
+id -u ekotlikoff >/dev/null 2>&1 || sudo useradd --create-home --shell /sbin/nologin ekotlikoff
+getent group emmettkotlikoff_cert >/dev/null 2>&1 || sudo groupadd emmettkotlikoff_cert
 sudo usermod -a -G emmettkotlikoff_cert ekotlikoff
-sudo usermod -a -G emmettkotlikoff_cert root
-sudo yum install git -y
+sudo yum install -y git
 
-# Install go https://go.dev/doc/install
-wget https://dl.google.com/go/go1.22.2.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.22.2.linux-amd64.tar.gz
+# Install Go with SHA-256 verification https://go.dev/doc/install
+TMP_GO_TAR="$(mktemp)"
+trap 'rm -f "$TMP_GO_TAR"' EXIT
+curl --proto '=https' --tlsv1.2 -fsSL "https://dl.google.com/go/${GO_TARBALL}" -o "$TMP_GO_TAR"
+echo "${GO_SHA256}  ${TMP_GO_TAR}" | sha256sum -c -
+sudo rm -rf /usr/local/go
+sudo tar -C /usr/local -xzf "$TMP_GO_TAR"
 
-# Install certbot and configure: https://certbot.eff.org/lets-encrypt/centosrhel8-other / https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/SSL-on-amazon-linux-2.html
-sudo wget -r --no-parent -A 'epel-release-*.rpm' https://dl.fedoraproject.org/pub/epel/7/x86_64/Packages/e/
-sudo rpm -Uvh dl.fedoraproject.org/pub/epel/7/x86_64/Packages/e/epel-release-*.rpm
-sudo yum-config-manager --enable epel*
+# Install certbot via Amazon Linux Extras EPEL repository
+sudo amazon-linux-extras install -y epel
 sudo yum install -y certbot
 sudo certbot --non-interactive --agree-tos -d emmettkotlikoff.com -m ekotlikoff@gmail.com certonly --standalone
-sudo chgrp -R emmettkotlikoff_cert /etc/letsencrypt/archive
-sudo chgrp -R emmettkotlikoff_cert /etc/letsencrypt/live
-sudo chmod -R 750 /etc/letsencrypt/live/
-sudo chmod -R 750 /etc/letsencrypt/archive/
-sudo crontab -l | grep -q 'emmettkotlikoff.com.service' || (sudo crontab -l 2>/dev/null; echo "1 0 1,10,20 * * certbot renew && systemctl restart emmettkotlikoff.com.service") | sudo crontab -
+sudo chgrp -R emmettkotlikoff_cert /etc/letsencrypt/archive /etc/letsencrypt/live
+sudo find /etc/letsencrypt/live /etc/letsencrypt/archive -type d -exec chmod 0750 {} +
+sudo find /etc/letsencrypt/live /etc/letsencrypt/archive -type f -exec chmod 0640 {} +
 
-# Create systemd services
-sudo cat > /etc/systemd/system/chessengine.service << EOF
+# Renew TLS certificates safely with pre/post hooks for standalone validation
+RENEW_CMD='1 0 1,10,20 * * certbot renew --quiet --pre-hook "systemctl stop emmettkotlikoff.com.service" --post-hook "systemctl start emmettkotlikoff.com.service"'
+(sudo crontab -l 2>/dev/null | grep -v 'emmettkotlikoff.com.service' || true; echo "$RENEW_CMD") | sudo crontab -
+
+# Prepare root-owned artifact directory so the unprivileged web user cannot overwrite binaries
+sudo install -d -o root -g ekotlikoff -m 0755 /home/ekotlikoff/bin
+sudo install -d -o ekotlikoff -g ekotlikoff -m 0700 /home/ekotlikoff/.gofit
+
+# Create hardened systemd services
+sudo tee /etc/systemd/system/chessengine.service > /dev/null << 'EOF'
 [Unit]
 Description=chessengine
 ConditionPathExists=/home/ekotlikoff/bin/chess_engine
@@ -33,11 +45,14 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
-Group=root
+User=ekotlikoff
+Group=ekotlikoff
 WorkingDirectory=/home/ekotlikoff/
 ExecStart=/home/ekotlikoff/bin/chess_engine
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
 Restart=on-failure
 RestartSec=15
 StandardOutput=syslog
@@ -48,7 +63,7 @@ SyslogIdentifier=chessengine
 WantedBy=multi-user.target
 EOF
 
-sudo cat > /etc/systemd/system/emmettkotlikoff.com.service << EOF
+sudo tee /etc/systemd/system/emmettkotlikoff.com.service > /dev/null << 'EOF'
 [Unit]
 Description=emmettkotlikoff.com
 ConditionPathExists=/home/ekotlikoff/bin/website
@@ -61,7 +76,13 @@ Group=emmettkotlikoff_cert
 WorkingDirectory=/home/ekotlikoff/
 ExecStart=/home/ekotlikoff/bin/website
 Environment="ENV=prod"
+Environment="REDIRECT_HTTP=true"
 AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/ekotlikoff/.gofit
 Restart=on-failure
 RestartSec=15
 StandardOutput=syslog
@@ -72,18 +93,22 @@ SyslogIdentifier=gochess
 WantedBy=multi-user.target
 EOF
 
-sudo cat > /etc/systemd/system/watcher.service << EOF
+sudo tee /etc/systemd/system/watcher.service > /dev/null << 'EOF'
 [Unit]
 Description=watcher
-ConditionPathExists=/home/ekotlikoff/bin/watcher
+ConditionPathExists=/usr/local/bin/watcher
 After=network.target
 
 [Service]
 Type=simple
 User=root
 Group=root
-WorkingDirectory=/home/ekotlikoff/
-ExecStart=/home/ekotlikoff/bin/watcher
+WorkingDirectory=/var/lib
+ExecStart=/usr/local/bin/watcher
+Environment="WATCHER_BIN_PATH=/usr/local/bin/watcher"
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/usr/local/bin /home/ekotlikoff/bin /var/lib
 Restart=on-failure
 RestartSec=15
 StandardOutput=syslog
@@ -95,3 +120,4 @@ WantedBy=multi-user.target
 EOF
 
 sudo systemctl daemon-reload
+

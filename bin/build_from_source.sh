@@ -1,16 +1,34 @@
 #!/bin/bash
+set -euo pipefail
 
 # Builds binaries from source
 
-sudo -u ekotlikoff bash -c "/usr/bin/git clone https://github.com/ekotlikoff/emmettkotlikoff.com.git ~/go/src/emmettkotlikoff.com"
-# Build the wasm binary TODO look to store in aws codepipeline/codebuild
-# (both have a free tier)
-sudo -u ekotlikoff bash -c "cd ~/go/src/emmettkotlikoff.com/; GOARCH=wasm GOOS=js /usr/local/go/bin/go build -o ~/bin/gochessclient.wasm -tags webclient github.com/ekotlikoff/gochess/internal/client/web"
-# Build the golang binary TODO look to store in aws codepipeline/codebuild
-sudo -u ekotlikoff bash -c "cd ~/go/src/emmettkotlikoff.com/; /usr/local/go/bin/go build -o ~/bin/website github.com/ekotlikoff/emmettkotlikoff.com/cmd/website"
+BUILD_DIR="$(mktemp -d)"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+
+git clone https://github.com/ekotlikoff/emmettkotlikoff.com.git "$BUILD_DIR/emmettkotlikoff.com"
+(
+  cd "$BUILD_DIR/emmettkotlikoff.com"
+  /usr/local/go/bin/go generate github.com/ekotlikoff/emmettkotlikoff.com/cmd/website
+  GOARCH=wasm GOOS=js /usr/local/go/bin/go build -o "$BUILD_DIR/gochessclient.wasm" -tags webclient github.com/ekotlikoff/gochess/internal/client/web
+  /usr/local/go/bin/go build -o "$BUILD_DIR/website" github.com/ekotlikoff/emmettkotlikoff.com/cmd/website
+  /usr/local/go/bin/go build -o "$BUILD_DIR/watcher" github.com/ekotlikoff/emmettkotlikoff.com/cmd/watcher
+)
 
 # Install rust https://www.rust-lang.org/tools/install
-sudo -u ekotlikoff bash -c "cd ~; curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
-sudo yum install gcc -y
-sudo -u ekotlikoff bash -c "/usr/bin/git clone https://github.com/ekotlikoff/rustchess.git ~/rust/rustchess"
-sudo -u ekotlikoff bash -c "cd ~/rust/rustchess; ~/.cargo/bin/cargo build --out-dir ~/bin --release"
+RUSTUP_INIT="$BUILD_DIR/rustup-init.sh"
+curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$RUSTUP_INIT"
+sh "$RUSTUP_INIT" -y
+sudo yum install -y gcc
+git clone https://github.com/ekotlikoff/rustchess.git "$BUILD_DIR/rustchess"
+(
+  cd "$BUILD_DIR/rustchess"
+  "$HOME/.cargo/bin/cargo" build --release
+)
+
+sudo install -d -o root -g ekotlikoff -m 0755 /home/ekotlikoff/bin
+sudo install -o root -g root -m 0750 "$BUILD_DIR/watcher" /usr/local/bin/watcher
+sudo install -o root -g ekotlikoff -m 0755 "$BUILD_DIR/website" /home/ekotlikoff/bin/website
+sudo install -o root -g ekotlikoff -m 0644 "$BUILD_DIR/gochessclient.wasm" /home/ekotlikoff/bin/gochessclient.wasm
+sudo install -o root -g ekotlikoff -m 0755 "$BUILD_DIR/rustchess/target/release/chess_engine" /home/ekotlikoff/bin/chess_engine
+
