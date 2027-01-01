@@ -42,6 +42,7 @@ var (
 		newService("emmettkotlikoff.com", []Artifact{
 			newArtifactWithMode("website", "emmettkotlikoff/", 0755),
 			newArtifactWithMode("gochessclient.wasm", "emmettkotlikoff/", 0644),
+			newArtifactWithMode("gopokerclient.wasm", "emmettkotlikoff/", 0644),
 		}),
 		newService("chessengine", []Artifact{newArtifactWithMode("chess_engine", "rustchess/", 0755)}),
 	}
