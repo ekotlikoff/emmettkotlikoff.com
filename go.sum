@@ -48,8 +48,8 @@ github.com/ekotlikoff/gochess v0.0.0-20261231160536-300840c5e5e7 h1:2HCtgnpOhUHi
 github.com/ekotlikoff/gochess v0.0.0-20261231160536-300840c5e5e7/go.mod h1:SOJbKFGGwSKiw+4AAeWsbLmGBnLQljXXCuHK6VXNA88=
 github.com/ekotlikoff/gofit v0.1.4-0.20261231160532-d457dcc98084 h1:JGkknAB0cJhz0xddWoSnrQXI1FVo+rGe2Rf6vz5UJ2Y=
 github.com/ekotlikoff/gofit v0.1.4-0.20261231160532-d457dcc98084/go.mod h1:wFx6+GPyZoQo3AFNcujeKdmo83dzahuqlyugYl7SAn0=
-github.com/ekotlikoff/gopoker v0.0.0-20270101145535-5f9ef82f449a h1:QyZAfMm2QKOMxieW0fqbGKAXp/UR36lbuevj5ZyS9mE=
-github.com/ekotlikoff/gopoker v0.0.0-20270101145535-5f9ef82f449a/go.mod h1:7W8gcAzfEevh/IipoLOIkuy6h7Iox/sG5qRpqXS2Iro=
+github.com/ekotlikoff/gopoker v0.0.0-20270101170752-b8d5606b4915 h1:jhMJ1t6aR8fvafHVKQyeO37OlXaJq6bOzYbXY0cYK6k=
+github.com/ekotlikoff/gopoker v0.0.0-20270101170752-b8d5606b4915/go.mod h1:7W8gcAzfEevh/IipoLOIkuy6h7Iox/sG5qRpqXS2Iro=
 github.com/gofrs/uuid v4.4.0+incompatible h1:3qXRTX8/NbyulANqlc0lchS1gqAVxRgsuW1YrTJupqA=
 github.com/gofrs/uuid v4.4.0+incompatible/go.mod h1:b2aQJv3Z4Fp6yNu3cdSllBxTCLRxnplIgP/c0N/04lM=
 github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
