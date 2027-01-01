@@ -8,7 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.6
 	github.com/ekotlikoff/gochess v0.0.0-20261231160536-300840c5e5e7
 	github.com/ekotlikoff/gofit v0.1.4-0.20261231160532-d457dcc98084
-	github.com/ekotlikoff/gopoker v0.0.0-20270101170752-b8d5606b4915
+	github.com/ekotlikoff/gopoker v0.0.0-20270101184530-0765ef2c84fd
 )
 
 require (
