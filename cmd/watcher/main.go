@@ -16,7 +16,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // Watcher watches s3 and downloads/restarts the corresponding
@@ -49,6 +48,16 @@ var (
 	watchInterval int = 60
 )
 
+func watchIntervalSeconds() int {
+	if raw := os.Getenv("WATCH_INTERVAL_SECONDS"); raw != "" {
+		var parsed int
+		if _, err := fmt.Sscanf(raw, "%d", &parsed); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return watchInterval
+}
+
 func watcherBinPath() string {
 	if p := os.Getenv("WATCHER_BIN_PATH"); p != "" && filepath.IsAbs(p) {
 		return filepath.Clean(p)
@@ -57,15 +66,15 @@ func watcherBinPath() string {
 }
 
 // Subset of the S3 client interface to make mocking easier
-type S3ListAndGetObjectAPI interface {
-	ListObjectsV2(ctx context.Context, params *s3.ListObjectsV2Input,
-		optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
+type S3HeadAndGetObjectAPI interface {
+	HeadObject(ctx context.Context, params *s3.HeadObjectInput,
+		optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
 	GetObject(ctx context.Context, params *s3.GetObjectInput,
 		optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
 }
 
 type Watcher struct {
-	S3Client S3ListAndGetObjectAPI
+	S3Client S3HeadAndGetObjectAPI
 	Services []*Service
 	LMCache  Cacher
 	Copier   Copier
@@ -288,6 +297,7 @@ func newArtifactAt(name, s3Path, destPath string, mode os.FileMode) Artifact {
 
 func main() {
 	reconcileOnly := flag.Bool("reconcile-only", false, "reconcile host systemd units, permissions, and cron then exit")
+	once := flag.Bool("once", false, "check S3 artifacts once and exit")
 	flag.Parse()
 
 	if *reconcileOnly {
@@ -304,7 +314,13 @@ func main() {
 	}
 
 	watcher := newWatcher()
-	ticker := time.NewTicker(time.Duration(watchInterval) * time.Second)
+	if *once {
+		watcher.checkForNewVersions()
+		return
+	}
+
+	interval := watchIntervalSeconds()
+	ticker := time.NewTicker(time.Duration(interval) * time.Second)
 	quit := make(chan struct{})
 	for {
 		select {
@@ -318,17 +334,17 @@ func main() {
 }
 
 func (w Watcher) checkForNewVersions() {
-	// Get modified ts, compare to cached ts
+	// Get modified ts via HeadObject, compare to cached ts
 	// If ts is newer then atomically copy to correct location and restart
 	for _, service := range w.Services {
-		var anyModified bool
+		var anyModified, anyFailed bool
 		for _, a := range service.Artifacts {
-			s3Artifact, err := w.listArtifact(a.S3Path)
+			lastModified, err := w.headArtifact(a.S3Path)
 			if err != nil {
-				log.Printf("listArtifact error for service=%s artifact=%s: %v\n", service.Name, a.S3Path, err)
+				log.Printf("headArtifact error for service=%s artifact=%s: %v\n", service.Name, a.S3Path, err)
+				anyFailed = true
 				continue
 			}
-			lastModified := s3Artifact.LastModified
 			currentT, err := w.LMCache.get(a)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				log.Printf("cache get error for artifact=%s: %v\n", a.S3Path, err)
@@ -336,7 +352,7 @@ func (w Watcher) checkForNewVersions() {
 			if currentT == nil || !(*lastModified).Equal(*currentT) {
 				log.Printf("lastModified changed to %s for service=%s artifact=%s\n",
 					lastModified.Format(time.Stamp), service.Name, a.S3Path)
-				if err := w.copyArtifact(a, aws.ToString(s3Artifact.Key)); err == nil {
+				if err := w.copyArtifact(a, a.S3Path); err == nil {
 					if setErr := w.LMCache.set(a, lastModified); setErr != nil {
 						log.Printf("cache set error for artifact=%s: %v\n", a.S3Path, setErr)
 					}
@@ -344,43 +360,35 @@ func (w Watcher) checkForNewVersions() {
 				} else {
 					log.Printf("failed to update artifact %v for service %v: %v\n",
 						a.LocalPath, service.Name, err)
+					anyFailed = true
 				}
 			}
 		}
-		if anyModified {
+		if anyModified && !anyFailed {
 			log.Printf("restarting service=%s\n", service.Name)
 			if err := service.Restart(); err != nil {
 				log.Printf("restart error: %v\n", err)
 			}
+		} else if anyModified && anyFailed {
+			log.Printf("skipping restart for service=%s because one or more artifacts failed to update\n", service.Name)
 		}
 	}
 }
 
-func (w Watcher) listArtifact(a string) (*types.Object, error) {
+func (w Watcher) headArtifact(key string) (*time.Time, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), s3RequestTimeout)
 	defer cancel()
-	listOutput, err := w.S3Client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+	out, err := w.S3Client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(artifactBucket),
-		Prefix: aws.String(a),
+		Key:    aws.String(key),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("listArtifact: %w", err)
+		return nil, fmt.Errorf("headArtifact: %w", err)
 	}
-	var matched *types.Object
-	for i := range listOutput.Contents {
-		obj := &listOutput.Contents[i]
-		if aws.ToString(obj.Key) == a {
-			if obj.LastModified == nil {
-				return nil, fmt.Errorf("listArtifact: object %s missing LastModified", a)
-			}
-			matched = obj
-			break
-		}
+	if out.LastModified == nil {
+		return nil, fmt.Errorf("headArtifact: object %s missing LastModified", key)
 	}
-	if matched == nil {
-		return nil, fmt.Errorf("listArtifact: exact object %s not found (listed %d objects)", a, len(listOutput.Contents))
-	}
-	return matched, nil
+	return out.LastModified, nil
 }
 
 func (w Watcher) copyArtifact(artifact Artifact, key string) error {

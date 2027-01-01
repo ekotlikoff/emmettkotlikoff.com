@@ -124,8 +124,14 @@ func main() {
 		}
 		err = server.ListenAndServeTLS(config.CertFile, config.KeyFile)
 	} else {
+		port := 80
+		if raw := os.Getenv("HTTP_PORT"); raw != "" {
+			if p, parseErr := strconv.Atoi(raw); parseErr == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+		}
 		server := &http.Server{
-			Addr:              ":" + strconv.Itoa(80),
+			Addr:              ":" + strconv.Itoa(port),
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       60 * time.Second,

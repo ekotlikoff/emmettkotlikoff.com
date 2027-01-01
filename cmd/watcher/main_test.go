@@ -11,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 /*
@@ -65,15 +63,11 @@ type MockS3Client struct {
 	getErr bool
 }
 
-func (c MockS3Client) ListObjectsV2(ctx context.Context, params *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+func (c MockS3Client) HeadObject(ctx context.Context, params *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
 	if c.err {
 		return nil, fmt.Errorf("test error")
 	}
-	key := aws.ToString(params.Prefix)
-	o := s3.ListObjectsV2Output{
-		Contents: []types.Object{{LastModified: c.t, Key: &key}},
-	}
-	return &o, nil
+	return &s3.HeadObjectOutput{LastModified: c.t}, nil
 }
 
 func (c MockS3Client) GetObject(ctx context.Context, params *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
