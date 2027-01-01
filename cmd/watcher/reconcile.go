@@ -134,6 +134,7 @@ func (r *HostReconciler) Reconcile() error {
 			"website":            0755,
 			"chess_engine":       0755,
 			"gochessclient.wasm": 0644,
+			"gopokerclient.wasm": 0644,
 		}
 		for name, mode := range artifactModes {
 			p := filepath.Join(r.BinDir, name)

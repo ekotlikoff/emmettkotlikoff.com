@@ -11,6 +11,7 @@ git clone https://github.com/ekotlikoff/emmettkotlikoff.com.git "$BUILD_DIR/emme
   cd "$BUILD_DIR/emmettkotlikoff.com"
   /usr/local/go/bin/go generate github.com/ekotlikoff/emmettkotlikoff.com/cmd/website
   GOARCH=wasm GOOS=js /usr/local/go/bin/go build -o "$BUILD_DIR/gochessclient.wasm" -tags webclient github.com/ekotlikoff/gochess/internal/client/web
+  GOARCH=wasm GOOS=js /usr/local/go/bin/go build -o "$BUILD_DIR/gopokerclient.wasm" -tags webclient github.com/ekotlikoff/gopoker/internal/client/web
   /usr/local/go/bin/go build -o "$BUILD_DIR/website" github.com/ekotlikoff/emmettkotlikoff.com/cmd/website
   /usr/local/go/bin/go build -o "$BUILD_DIR/watcher" github.com/ekotlikoff/emmettkotlikoff.com/cmd/watcher
 )
@@ -30,5 +31,6 @@ sudo install -d -o root -g ekotlikoff -m 0755 /home/ekotlikoff/bin
 sudo install -o root -g root -m 0750 "$BUILD_DIR/watcher" /usr/local/bin/watcher
 sudo install -o root -g ekotlikoff -m 0755 "$BUILD_DIR/website" /home/ekotlikoff/bin/website
 sudo install -o root -g ekotlikoff -m 0644 "$BUILD_DIR/gochessclient.wasm" /home/ekotlikoff/bin/gochessclient.wasm
+sudo install -o root -g ekotlikoff -m 0644 "$BUILD_DIR/gopokerclient.wasm" /home/ekotlikoff/bin/gopokerclient.wasm
 sudo install -o root -g ekotlikoff -m 0755 "$BUILD_DIR/rustchess/target/release/chess_engine" /home/ekotlikoff/bin/chess_engine
 

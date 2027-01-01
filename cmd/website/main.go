@@ -21,6 +21,7 @@ import (
 
 	"github.com/ekotlikoff/gochess/pkg/chessserver"
 	"github.com/ekotlikoff/gofit/pkg/fitserver"
+	"github.com/ekotlikoff/gopoker/pkg/pokerserver"
 )
 
 //go:generate bash ./../../bin/get_version.sh
@@ -85,6 +86,7 @@ func main() {
 	}
 	go chessserver.RunServer()
 	go fitserver.RunServer()
+	go pokerserver.RunServer()
 
 	chessGatewayURL, err := url.Parse("http://127.0.0.1:" + strconv.Itoa(8000))
 	if err != nil {
@@ -94,13 +96,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid fit gateway URL: %v", err)
 	}
+	pokerGatewayURL, err := url.Parse("http://127.0.0.1:" + strconv.Itoa(8005))
+	if err != nil {
+		log.Fatalf("invalid poker gateway URL: %v", err)
+	}
 
 	staticFS, err := fs.Sub(webStaticFS, "static")
 	if err != nil {
 		log.Fatalf("failed to load static filesystem: %v", err)
 	}
 
-	handler := newRouter(staticFS, chessGatewayURL, fitGatewayURL, config.TLS)
+	handler := newRouter(staticFS, chessGatewayURL, fitGatewayURL, pokerGatewayURL, config.TLS)
 
 	if config.TLS {
 		if config.RedirectHTTP {
@@ -118,8 +124,14 @@ func main() {
 		}
 		err = server.ListenAndServeTLS(config.CertFile, config.KeyFile)
 	} else {
+		port := 80
+		if raw := os.Getenv("HTTP_PORT"); raw != "" {
+			if p, parseErr := strconv.Atoi(raw); parseErr == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+		}
 		server := &http.Server{
-			Addr:              ":" + strconv.Itoa(80),
+			Addr:              ":" + strconv.Itoa(port),
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       60 * time.Second,
@@ -132,9 +144,10 @@ func main() {
 	}
 }
 
-func newRouter(staticFS fs.FS, chessTarget, fitTarget *url.URL, tlsEnabled bool) http.Handler {
+func newRouter(staticFS fs.FS, chessTarget, fitTarget, pokerTarget *url.URL, tlsEnabled bool) http.Handler {
 	chessGatewayProxy := newReverseProxy(chessTarget, tlsEnabled)
 	fitGatewayProxy := newReverseProxy(fitTarget, tlsEnabled)
+	pokerGatewayProxy := newReverseProxy(pokerTarget, tlsEnabled)
 
 	mux := http.NewServeMux()
 	mux.Handle("/", securityHeadersMiddleware(tlsEnabled, rootCSP, http.FileServer(http.FS(staticFS))))
@@ -143,6 +156,8 @@ func newRouter(staticFS fs.FS, chessTarget, fitTarget *url.URL, tlsEnabled bool)
 		blockInternalPathsMiddleware("/chess", maxBodyMiddleware(chessGatewayProxy))))
 	mux.Handle("/fit/", securityHeadersMiddleware(tlsEnabled, appCSP,
 		blockInternalPathsMiddleware("/fit", fitAuthValidationMiddleware(maxBodyMiddleware(fitGatewayProxy)))))
+	mux.Handle("/poker/", securityHeadersMiddleware(tlsEnabled, appCSP,
+		blockInternalPathsMiddleware("/poker", maxBodyMiddleware(pokerGatewayProxy))))
 	return mux
 }
 

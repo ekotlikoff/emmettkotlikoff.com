@@ -5,6 +5,7 @@ env:
   variables:
     PACKAGE: "github.com/ekotlikoff/emmettkotlikoff.com"
     GOCHESS_PACKAGE: "github.com/ekotlikoff/gochess"
+    GOPOKER_PACKAGE: "github.com/ekotlikoff/gopoker"
     GO_VERSION: "1.26.12"
     ENV: "prod"
 
@@ -24,12 +25,14 @@ phases:
   build:
     commands:
       - GOARCH=wasm GOOS=js go build -o gochessclient.wasm -tags webclient "${GOCHESS_PACKAGE}/internal/client/web"
+      - GOARCH=wasm GOOS=js go build -o gopokerclient.wasm -tags webclient "${GOPOKER_PACKAGE}/internal/client/web"
       - go build github.com/ekotlikoff/emmettkotlikoff.com/cmd/website
       - go build github.com/ekotlikoff/emmettkotlikoff.com/cmd/watcher
 
 artifacts:
   files:
     - gochessclient.wasm
+    - gopokerclient.wasm
     - website
     - watcher
 

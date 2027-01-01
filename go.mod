@@ -8,6 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.6
 	github.com/ekotlikoff/gochess v0.0.0-20261231160536-300840c5e5e7
 	github.com/ekotlikoff/gofit v0.1.4-0.20261231160532-d457dcc98084
+	github.com/ekotlikoff/gopoker v0.0.0-20270101012812-1dcd612e1df9
 )
 
 require (
@@ -28,6 +29,7 @@ require (
 	github.com/aws/smithy-go v1.33.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/chehsunliu/poker v0.0.0-20190908163705-e602358ef561 // indirect
 	github.com/gofrs/uuid v4.4.0+incompatible // indirect
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
