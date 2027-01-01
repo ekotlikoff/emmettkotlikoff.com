@@ -3,6 +3,7 @@
 
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="favicon.png">
   <title>Emmett Kotlikoff</title>
 
@@ -41,12 +42,14 @@
     .nav {
       text-align: center;
       flex-shrink: 0;
+      padding: 0 8px;
+      margin: 10px 0;
     }
 
     .nav li {
       display: inline-block;
-      padding-left: 4%;
-      padding-right: 4%;
+      padding-left: 3%;
+      padding-right: 3%;
     }
 
     a {
@@ -58,7 +61,7 @@
       flex: 1;
       min-height: 0;
       width: 100%;
-      padding: 0 20px 20px;
+      padding: 0 16px 16px;
       box-sizing: border-box;
     }
 
@@ -67,7 +70,27 @@
       height: 100%;
       border: 0;
       border-radius: 8px;
-      background: #f0f0f0;
+      background: #eef1f5;
+    }
+
+    @media (max-width: 640px) {
+      .nav {
+        margin: 6px 0;
+        font-size: 13px;
+      }
+
+      .nav li {
+        padding-left: 8px;
+        padding-right: 8px;
+      }
+
+      .poker-frame-wrap {
+        padding: 0 4px 4px;
+      }
+
+      .poker-frame-wrap iframe {
+        border-radius: 4px;
+      }
     }
 
   </style>
